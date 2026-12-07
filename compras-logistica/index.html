@@ -218,7 +218,30 @@ let perfil = null;                 // definido após login
 let activeTab = "painel";
 let filters = {q:"",cats:[],transps:[],origens:[],estados:[],kmMin:"",kmMax:""};
 let remoteOk=false;
-let pendingEdits = {};             // edições por confirmar na Logística {id:{campo:valor}}
+let pendingEdits = {};
+/* Desempenho: só se desenham ROW_PAGE linhas de cada vez (o resto com "Mostrar mais") */
+const ROW_PAGE=200; let rowLimit=ROW_PAGE, _qT=null, _renderT=null;
+function resetRows(){rowLimit=ROW_PAGE}
+function maisHTML(total,shown){if(shown>=total)return "";return `<button class="btn sm" onclick="rowLimit+=ROW_PAGE;renderBody()">Mostrar mais ${Math.min(ROW_PAGE,total-shown)}</button> <button class="btn sm" onclick="rowLimit=1e9;renderBody()">Mostrar todas (${total})</button> <span class="muted">· a mostrar ${shown} de ${total} — usa a pesquisa/filtros para chegar mais depressa</span>`}
+function maisRow(total,shown,cols){const h=maisHTML(total,shown);return h?`<tr><td colspan="${cols}" style="text-align:center;padding:10px">${h}</td></tr>`:""}
+/* Agrupa vários eventos em tempo real num único redesenho */
+function scheduleRender(){clearTimeout(_renderT);_renderT=setTimeout(render,150)}
+/* Selects preenchidos só quando o utilizador os abre (evita dezenas de milhar de <option>) */
+function fillSel(sel){
+  if(sel.dataset.filled)return;sel.dataset.filled="1";
+  const cur=sel.value,k=sel.dataset.lazy;let opts;
+  if(k==="origem"){
+    opts=["",...origensAtivas(),...(cur&&origemInativa(cur)?[cur]:[])];
+    sel.innerHTML=opts.map(o=>`<option value="${esc(o)}"${cur===o?" selected":""}>${esc(o)}${origemInativa(o)?" (inativa)":""}</option>`).join("")+OPT_NOVA_ORIGEM;
+  }else if(k==="unidade"){
+    opts=["",...new Set(state.linhas.map(l=>l.unidade).filter(Boolean))];if(!opts.includes(cur))opts.push(cur);
+    sel.innerHTML=opts.map(u=>`<option${cur===u?" selected":""}>${esc(u)}</option>`).join("");
+  }else if(k==="categoria"){
+    opts=[...new Set([...catsLista(),cur].filter(Boolean))];
+    sel.innerHTML=opts.map(c=>`<option value="${esc(c)}"${cur===c?" selected":""}>${esc(c)}</option>`).join("");
+  }
+  sel.value=cur;
+}             // edições por confirmar na Logística {id:{campo:valor}}
 let currentConvLine = null;        // linha da conversa aberta no modal
 
 /* Autenticação via Supabase Auth. Cada perfil corresponde a uma conta real
@@ -436,7 +459,7 @@ function subscribe(){
     .on("postgres_changes",{event:"*",schema:"public",table:"cl_linhas"},p=>applyRemote("linhas",p))
     .on("postgres_changes",{event:"*",schema:"public",table:"cl_transportadores"},p=>applyRemote("transp",p))
     .on("postgres_changes",{event:"*",schema:"public",table:"cl_mensagens"},p=>applyRemoteMsg(p))
-    .on("postgres_changes",{event:"*",schema:"public",table:"cl_origens"},()=>loadOrigens().then(render))
+    .on("postgres_changes",{event:"*",schema:"public",table:"cl_origens"},()=>loadOrigens().then(scheduleRender))
     .subscribe();
 }
 function applyRemoteMsg(p){
@@ -449,8 +472,10 @@ function applyRemoteMsg(p){
 function applyRemote(kind,p){
   const map=kind==="linhas"?fromDb:tFromDb, arr=state[kind];
   if(p.eventType==="DELETE"){const id=p.old.id;const i=arr.findIndex(x=>x.id===id);if(i>=0)arr.splice(i,1)}
-  else{const obj=map(p.new);const i=arr.findIndex(x=>x.id===obj.id);if(i>=0)arr[i]=obj;else arr.push(obj)}
-  render();
+  else{const obj=map(p.new);const i=arr.findIndex(x=>x.id===obj.id);
+    if(i>=0){const dbf=kind==="linhas"?toDb:tToDb;if(JSON.stringify(dbf(arr[i]))===JSON.stringify(dbf(obj)))return;arr[i]=obj}
+    else arr.push(obj)}
+  scheduleRender();
 }
 async function saveLinha(l){const i=state.linhas.findIndex(x=>x.id===l.id);if(i>=0)state.linhas[i]=l;else state.linhas.push(l);if(sb&&remoteOk){const {error}=await sb.from("cl_linhas").upsert(toDb(l),{onConflict:"id"});if(error){toast("Erro ao guardar");console.error(error)}}}
 async function delLinha(id){state.linhas=state.linhas.filter(x=>x.id!==id);if(sb&&remoteOk)await sb.from("cl_linhas").delete().eq("id",id)}
@@ -600,7 +625,7 @@ function buildNav(){
 function updateBadges(){
   TABS.forEach(t=>{const el=document.querySelector(`[data-badge="${t.id}"]`);if(!el)return;if(t.badge){const n=t.badge();el.textContent=n;el.className="nav-badge"+(n===0?" zero":"")}else{el.style.display="none"}});
 }
-function go(id){activeTab=id;document.querySelectorAll(".nav-btn").forEach(b=>b.classList.remove("active"));document.querySelectorAll(".section").forEach(s=>s.classList.remove("active"));event&&event.target.closest(".nav-btn").classList.add("active");render()}
+function go(id){activeTab=id;resetRows();document.querySelectorAll(".nav-btn").forEach(b=>b.classList.remove("active"));document.querySelectorAll(".section").forEach(s=>s.classList.remove("active"));event&&event.target.closest(".nav-btn").classList.add("active");render()}
 function render(){
   document.querySelectorAll(".section").forEach(s=>s.classList.remove("active"));
   $("#sec-"+activeTab).classList.add("active");
@@ -666,7 +691,7 @@ function toolbarHTML(showEstado){
   </div>`;
 }
 function soRascunhos(){return filters.estados.length===1 && filters.estados[0]==="rascunho"}
-function toggleRascunhos(){filters.estados=soRascunhos()?[]:["rascunho"];render()}
+function toggleRascunhos(){filters.estados=soRascunhos()?[]:["rascunho"];resetRows();render()}
 function filtrosAtivos(){return !!(filters.q||filters.cats.length||filters.transps.length||filters.origens.length||filters.estados.length||filters.kmMin!==""||filters.kmMax!=="")}
 function updateClearBtn(){const b=document.getElementById("flt-clear");if(b)b.hidden=!filtrosAtivos()}
 function toggleMs(key){const p=document.getElementById("ms-"+key);if(!p)return;const abrir=p.hidden;document.querySelectorAll(".ms-panel").forEach(x=>x.hidden=true);p.hidden=!abrir;if(!p.hidden){const q=document.getElementById("ms-q-"+key);if(q)setTimeout(()=>q.focus(),30)}}
@@ -677,11 +702,11 @@ function msChange(cb){
   const btn=wrap.querySelector(".ms-btn"),n=arr.length;
   btn.classList.toggle("on",!!n);
   btn.querySelector(".ms-lbl").textContent=btn.getAttribute("data-label")+(n?" · "+n:"");
-  renderBody();updateClearBtn();
+  resetRows();renderBody();updateClearBtn();
 }
-function fltSearch(el){filters.q=el.value;renderBody();updateClearBtn()}
-function fltNum(el,key){filters[key]=el.value;renderBody();updateClearBtn()}
-function limparFiltros(){filters={q:"",cats:[],transps:[],origens:[],estados:[],kmMin:"",kmMax:""};render()}
+function fltSearch(el){filters.q=el.value;updateClearBtn();clearTimeout(_qT);_qT=setTimeout(()=>{resetRows();renderBody()},250)}
+function fltNum(el,key){filters[key]=el.value;updateClearBtn();clearTimeout(_qT);_qT=setTimeout(()=>{resetRows();renderBody()},250)}
+function limparFiltros(){filters={q:"",cats:[],transps:[],origens:[],estados:[],kmMin:"",kmMax:""};resetRows();render()}
 function renderCur(){renderBody()}
 function renderBody(){
   if(activeTab==="logistica")renderLogBody();
@@ -810,9 +835,8 @@ function diasRascunho(l){const ce=criadaEm(l);if(l.estado!=="rascunho"||!ce)retu
 function renderLogBody(){
   const editable=perms.editLog();
   const list=applyFilters(state.linhas).sort((a,b)=>String(criadaEm(b)).localeCompare(String(criadaEm(a))));
-  const unids=[...new Set(state.linhas.map(l=>l.unidade))].filter(Boolean);
-  const ors=origensAtivas();
-  const rows=list.map(l=>{
+  const total=list.length;
+  const rows=list.slice(0,rowLimit).map(l=>{
     const em=ESTADOS[l.estado]||ESTADOS.rascunho;
     const ro=editable?"":"disabled";
     const canSend=editable&&(l.estado==="rascunho"||l.estado==="sem_ne");
@@ -823,13 +847,13 @@ function renderLogBody(){
     const rowCls=l.estado==="alteracao_pendente"?" class=\"row-alt\"":(l.estado==="rascunho"?` class="row-rascunho${velho?" row-rascunho-old":""}" title="Rascunho há ${diasR} dia(s) — ainda não enviado às Compras"`:"");
     return `<tr id="row-${l.id}"${rowCls}${editable?` oncontextmenu="ctxLinha(event,'${l.id}')"`:""}>
       <td style="white-space:nowrap" title="${esc(dtLabel(ce))}">${ce?new Date(ce).toLocaleDateString("pt-PT"):"—"}</td>
-      <td>${editable&&l.estado==="rascunho"?`<select onchange="stageEdit('${l.id}','categoria',this.value)">${[...new Set([...catsLista(),l.categoria].filter(Boolean))].map(c=>`<option value="${esc(c)}"${l.categoria===c?" selected":""}>${esc(c)}</option>`).join("")}</select>`:esc(l.categoria)}</td>
+      <td>${editable&&l.estado==="rascunho"?`<select data-lazy="categoria" onmousedown="fillSel(this)" onfocus="fillSel(this)" onchange="stageEdit('${l.id}','categoria',this.value)"><option value="${esc(l.categoria)}" selected>${esc(l.categoria)}</option></select>`:esc(l.categoria)}</td>
       <td style="min-width:150px">${esc(l.nomeTransp||l.idTransp)}</td>
       <td><input ${ro} value="${esc(l.servico)}" onchange="stageEdit('${l.id}','servico',this.value)"></td>
       <td><input ${ro} value="${esc(l.carga)}" onchange="stageEdit('${l.id}','carga',this.value)"></td>
       <td><input ${ro} value="${esc(l.descarga)}" onchange="stageEdit('${l.id}','descarga',this.value)"></td>
-      <td class="td-origem"><select ${ro} onfocus="this.dataset.prev=this.value" onchange="if(origemSel(this))stageEdit('${l.id}','origem',this.value)">${["",...ors,...(l.origem&&origemInativa(l.origem)?[l.origem]:[])].map(o=>`<option value="${esc(o)}"${l.origem===o?" selected":""}>${esc(o)}${origemInativa(o)?" (inativa)":""}</option>`).join("")}${OPT_NOVA_ORIGEM}</select></td>
-      <td><select ${ro} onchange="stageEdit('${l.id}','unidade',this.value)">${["",...unids].map(u=>`<option${l.unidade===u?" selected":""}>${esc(u)}</option>`).join("")}</select></td>
+      <td class="td-origem"><select ${ro} data-lazy="origem" onmousedown="fillSel(this)" onfocus="fillSel(this);this.dataset.prev=this.value" onchange="if(origemSel(this))stageEdit('${l.id}','origem',this.value)"><option value="${esc(l.origem||"")}" selected>${esc(l.origem||"")}${l.origem&&origemInativa(l.origem)?" (inativa)":""}</option></select></td>
+      <td><select ${ro} data-lazy="unidade" onmousedown="fillSel(this)" onfocus="fillSel(this)" onchange="stageEdit('${l.id}','unidade',this.value)"><option selected>${esc(l.unidade||"")}</option></select></td>
       <td class="num"><input ${ro} type="number" step="0.01" value="${l.preco}" onchange="stageEdit('${l.id}','preco',this.value)"></td>
       <td class="num"><input ${ro} type="number" step="0.1" value="${l.km}" onchange="stageEdit('${l.id}','km',this.value)"></td>
       <td class="muted right" style="white-space:nowrap">${euKm(l)}</td>
@@ -843,7 +867,7 @@ function renderLogBody(){
         ${msgBtn(l.id)}
       </td>
     </tr>`}).join("");
-  const body=$("#log-body");if(body)body.innerHTML=rows||`<tr><td colspan="14" class="empty">Sem rotas para os filtros escolhidos.</td></tr>`;
+  const body=$("#log-body");if(body)body.innerHTML=rows?rows+maisRow(total,Math.min(rowLimit,total),14):`<tr><td colspan="14" class="empty">Sem rotas para os filtros escolhidos.</td></tr>`;
   const c=$("#log-count");if(c)c.textContent=list.length+" rota(s)";
 }
 
@@ -902,7 +926,7 @@ function renderComprasBody(){
     <div class="card" style="margin-bottom:16px"><div class="sh"><h2 style="font-size:13px">📥 Tarefas pendentes — pedidas pela Logística</h2></div>
       ${pend.map(taskCard).join("")||`<div class="empty">Sem pedidos pendentes. 🎉</div>`}</div>
     <div class="card"><div class="sh"><h2 style="font-size:13px">📦 Encomendas abertas</h2></div>
-      ${abertas.map(abertaCard).join("")||`<div class="empty">Ainda sem encomendas abertas.</div>`}</div>`;
+      ${abertas.slice(0,rowLimit).map(abertaCard).join("")||`<div class="empty">Ainda sem encomendas abertas.</div>`}${maisHTML(abertas.length,Math.min(rowLimit,abertas.length))?`<div style="text-align:center;padding:10px">${maisHTML(abertas.length,Math.min(rowLimit,abertas.length))}</div>`:""}</div>`;
 }
 
 /* ===== ADMINISTRATIVO ===== */
@@ -920,7 +944,7 @@ function renderAdmin(){
 }
 function renderAdmBody(){
   const list=applyFilters(state.linhas).sort((a,b)=>(b.pedidoData||"").localeCompare(a.pedidoData||""));
-  const rows=list.map(l=>`<tr>
+  const rows=list.slice(0,rowLimit).map(l=>`<tr>
     <td><span class="badge ${ESTADOS[l.estado].cls}">${ESTADOS[l.estado].label}</span></td>
     <td>${esc(l.categoria)}</td>
     <td>${esc(l.nomeTransp||l.idTransp)}</td>
@@ -934,7 +958,7 @@ function renderAdmBody(){
     <td>${l.pedidoData?new Date(l.pedidoData).toLocaleDateString("pt-PT"):"—"}</td>
     <td style="white-space:nowrap"><button class="btn sm" onclick="verHist('${l.id}')">Histórico</button> ${msgBtn(l.id)}</td>
   </tr>`).join("");
-  const body=$("#adm-body");if(body)body.innerHTML=rows||`<tr><td colspan="12" class="empty">Sem registos.</td></tr>`;
+  const body=$("#adm-body");if(body)body.innerHTML=rows?rows+maisRow(list.length,Math.min(rowLimit,list.length),12):`<tr><td colspan="12" class="empty">Sem registos.</td></tr>`;
   const c=$("#adm-count");if(c)c.textContent=list.length+" rota(s)";
 }
 function verHist(id){const l=getL(id);if(!l)return;

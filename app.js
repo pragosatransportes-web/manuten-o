@@ -317,6 +317,11 @@ document.addEventListener("click", async (event) => {
   if (action === "sync-trello" && typeof syncAllBreakdownsToTrello === "function") {
     await syncAllBreakdownsToTrello();
   }
+  if (action === "fleet-trello-create" && typeof createTrelloVehicleList === "function") {
+    const item = state.fleet.find((f) => String(f.equipment) === String(button.dataset.equipment));
+    if (item) await createTrelloVehicleList(item, { interactive: true });
+    return;
+  }
   if (action === "import-drivers-trello" && typeof importDriversFromTrello === "function") {
     await importDriversFromTrello();
   }
@@ -4688,6 +4693,7 @@ function fleetCard(item, openCount) {
         <label class="fleet-mini admin-only"><span>Estado</span>${renderFleetStatusCell(item)}</label>
       </div>
       <footer class="fleet-card__foot">
+        ${(typeof trelloSettings !== "undefined" && trelloSettings.key) ? `<button class="ghost-button admin-only" type="button" data-action="fleet-trello-create" data-equipment="${escapeAttr(item.equipment)}" title="Criar a lista desta viatura (e o cartão do motorista) no Trello, se ainda não existir"><span data-icon="rotate"></span><span>Trello</span></button>` : ""}
         <button class="ghost-button admin-only" type="button" data-action="fleet-edit-modal" data-equipment="${escapeAttr(item.equipment)}" title="Editar todos os campos (admin)"><span data-icon="edit"></span><span>Editar</span></button>
         <button class="icon-button admin-only" type="button" data-action="delete-fleet" data-equipment="${escapeAttr(item.equipment)}" title="Remover viatura"><span data-icon="trash"></span></button>
       </footer>

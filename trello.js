@@ -363,9 +363,9 @@ function trelloVehicleListName(lists, item) {
   ].filter((segment, index) => index !== 0 || segment).join(" | ");
 }
 
-async function createTrelloVehicleList(item) {
+async function createTrelloVehicleList(item, { interactive = false } = {}) {
   if (!item || !trelloSettings.key) return;
-  if (!trelloEnabled()) {
+  if (!trelloEnabled() && !(interactive && requestTrelloToken())) {
     showToast("Viatura criada só na app: Trello inativo neste dispositivo (botão Trello para ativar).");
     return;
   }

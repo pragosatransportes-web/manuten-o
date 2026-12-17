@@ -5233,6 +5233,10 @@ async function handleNewFleet(form) {
     await persistFleetRemote(item);
     await persistAuditRemote(auditEvent);
   });
+  // Criar a lista da viatura (e o cartão do motorista) no Trello, se ativo neste dispositivo.
+  if (typeof createTrelloVehicleList === "function") {
+    createTrelloVehicleList(item);
+  }
 }
 
 // F17: guardar a edição de TODOS os campos de uma viatura (modal admin).

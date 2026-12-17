@@ -276,6 +276,146 @@ async function syncAllBreakdownsToTrello() {
   }
 }
 
+// ── Criação de viatura → lista no Trello ──────────────────────────────────
+// Cada viatura é uma LISTA no quadro da empresa (CPSA/PTSA), com o nome
+// "003 B | C0815 | L-170277 | Marca | Tipo | Data". O formato é copiado das listas
+// que já existem no quadro: n.º de ordem seguinte (com o mesmo sufixo e largura),
+// prefixo/dígitos do equipamento usados para o mesmo tipo de viatura e o mesmo
+// formato de data. Dentro da lista cria-se o cartão do motorista com a etiqueta
+// "motorista associado" (a mesma que a importação de motoristas lê).
+const TRELLO_LIST_ORDER_RE = /^\s*(\d+)\s*([A-Za-z]{0,3})\s*$/;
+
+function trelloListSegments(name) {
+  return String(name || "").split("|").map((segment) => segment.trim());
+}
+
+function mostCommon(values) {
+  const counts = new Map();
+  values.forEach((value) => counts.set(value, (counts.get(value) || 0) + 1));
+  let best = null;
+  let bestCount = 0;
+  counts.forEach((count, value) => {
+    if (count > bestCount) { best = value; bestCount = count; }
+  });
+  return best;
+}
+
+function trelloOrderSegment(lists) {
+  const parsed = lists
+    .map((list) => trelloListSegments(list.name)[0].match(TRELLO_LIST_ORDER_RE))
+    .filter(Boolean);
+  if (!parsed.length) return "";
+  const max = parsed.reduce((acc, m) => (Number(m[1]) > Number(acc[1]) ? m : acc));
+  const width = Math.max(3, max[1].length);
+  const suffix = mostCommon(parsed.map((m) => m[2]).filter(Boolean)) || "";
+  return `${String(Number(max[1]) + 1).padStart(width, "0")}${suffix ? ` ${suffix}` : ""}`;
+}
+
+function trelloEquipmentSegment(lists, item) {
+  const equipment = String(item.equipment ?? "").trim();
+  const number = Number(equipment);
+  if (!equipment || !Number.isFinite(number)) return equipment;
+  const samples = lists
+    .map((list) => {
+      const parts = trelloListSegments(list.name);
+      const eq = (parts[1] || "").match(/^([A-Za-z]{0,2})(\d+)$/);
+      return eq ? { prefix: eq[1], width: eq[2].length, type: normalizeText(parts[4] || "") } : null;
+    })
+    .filter(Boolean);
+  if (!samples.length) return equipment;
+  const type = normalizeText(item.description || "");
+  const sameType = samples.filter((sample) => type && sample.type === type);
+  const pool = sameType.length ? sameType : samples;
+  const prefix = mostCommon(pool.map((sample) => sample.prefix)) || "";
+  const width = mostCommon(pool.map((sample) => sample.width)) || 4;
+  return `${prefix}${String(number).padStart(width, "0")}`;
+}
+
+function trelloDateSegment(lists, isoDate) {
+  const iso = isoDate || todayISO();
+  const [y, m, d] = iso.split("-");
+  const formats = lists.map((list) => {
+    const last = trelloListSegments(list.name).slice(-1)[0] || "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(last)) return "iso";
+    if (/^\d{2}-\d{2}-\d{4}$/.test(last)) return "dmy-";
+    if (/^\d{2}\.\d{2}\.\d{4}$/.test(last)) return "dmy.";
+    if (/^\d{2}\/\d{2}\/\d{2}$/.test(last)) return "dmy/2";
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(last)) return "dmy/";
+    return null;
+  }).filter(Boolean);
+  switch (mostCommon(formats) || "dmy/") {
+    case "iso": return iso;
+    case "dmy-": return `${d}-${m}-${y}`;
+    case "dmy.": return `${d}.${m}.${y}`;
+    case "dmy/2": return `${d}/${m}/${y.slice(2)}`;
+    default: return `${d}/${m}/${y}`;
+  }
+}
+
+function trelloVehicleListName(lists, item) {
+  return [
+    trelloOrderSegment(lists),
+    trelloEquipmentSegment(lists, item),
+    item.plate || "",
+    item.brand || item.model || "",
+    item.description || "",
+    trelloDateSegment(lists, item.fleetEntryAt)
+  ].filter((segment, index) => index !== 0 || segment).join(" | ");
+}
+
+async function createTrelloVehicleList(item) {
+  if (!item || !trelloSettings.key) return;
+  if (!trelloEnabled()) {
+    showToast("Viatura criada só na app: Trello inativo neste dispositivo (botão Trello para ativar).");
+    return;
+  }
+  const boardName = TRELLO_BOARD_BY_COMPANY[item.fleetCompany];
+  if (!boardName) {
+    showToast("Trello: viatura sem empresa (CPSA/PTSA) — lista não criada.");
+    return;
+  }
+  try {
+    const boards = await ensureTrelloDirectory();
+    const board = boards.find((b) => b.name === boardName);
+    if (!board) {
+      showToast(`Trello: quadro "${boardName}" não encontrado.`);
+      return;
+    }
+    board.lists = board.lists || [];
+
+    let list = findListOnBoard(board, item);
+    let createdList = false;
+    if (!list) {
+      list = await trelloFetch("/lists", {
+        method: "POST",
+        params: { name: trelloVehicleListName(board.lists, item), idBoard: board.id, pos: "bottom" }
+      });
+      board.lists.push({ id: list.id, name: list.name }); // mantém o directory em cache atualizado
+      createdList = true;
+    }
+
+    let driverNote = "";
+    if (item.driver) {
+      const cards = await trelloFetch(`/lists/${list.id}/cards`, { params: { fields: "name,labels" } });
+      if (!cards.some(trelloCardHasDriverLabel)) {
+        const labels = await trelloFetch(`/boards/${board.id}/labels`, { params: { fields: "name", limit: "1000" } });
+        const label = labels.find((l) => normalizeText(l.name || "").includes(TRELLO_DRIVER_LABEL));
+        const params = { idList: list.id, name: item.driver, pos: "top" };
+        if (label) params.idLabels = label.id;
+        await trelloFetch("/cards", { method: "POST", params });
+        driverNote = label ? " + cartão do motorista" : " + cartão do motorista (sem etiqueta: não existe no quadro)";
+      }
+    }
+
+    showToast(createdList
+      ? `Trello: lista "${list.name}" criada em ${board.name}${driverNote}.`
+      : `Trello: a viatura já tinha lista em ${board.name}${driverNote}.`);
+  } catch (error) {
+    console.error(error);
+    showToast("Trello: não foi possível criar a lista da viatura.");
+  }
+}
+
 // ── Importação de motoristas ──────────────────────────────────────────────
 // Em cada lista de viatura existe um cartão com a etiqueta "motorista associado";
 // o TÍTULO desse cartão é o nome do motorista. A correspondência lista↔viatura
